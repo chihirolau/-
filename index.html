@@ -237,6 +237,32 @@ h1::before{color:#dedbff;background:#8179ba33}
 :is(#map,.departing-map){margin:0}
 #viewport.panning,#viewport.panning *{cursor:grabbing}
 header #character-branch:disabled{opacity:.48;cursor:default}
+/* Each card surface stays in the SVG coordinate system on touch devices. */
+.card-glass{fill:#35405c;fill-opacity:.62;pointer-events:none}
+.root .card-glass{fill:#485374;fill-opacity:.72}
+@media (max-width:760px), (pointer:coarse) and (max-height:550px){
+  header{flex-direction:column;flex-wrap:nowrap;align-items:stretch;gap:3px;margin:4px 6px 0;padding:5px 6px;height:auto;min-height:0}
+  header h1{display:block;font-size:16px;padding-inline:4px}
+  header h1::before,header .zh + .en,#nav .zh + .en{display:none}
+  header>div,#nav{display:flex;align-items:center;justify-content:flex-start;flex-wrap:nowrap;gap:4px;min-width:0;max-width:100%;overflow-x:auto;overscroll-behavior-x:contain}
+  header>div{width:100%;margin:0;padding:2px}
+  #nav{flex:none;padding:4px}
+  #nav .space,#state:empty{display:none}
+  header button,header select,#nav button{flex:0 0 auto;white-space:nowrap;min-height:44px;font-size:14px;padding:6px 9px}
+  #character-link,#mode,#launch,#language{margin:0;font-size:14px}
+  #minus,#plus{min-width:44px}
+  .layout,.presenting .layout{display:flex;flex-direction:column;height:auto;gap:6px;padding:6px;min-width:0}
+  main{height:68vh;height:68svh;min-height:300px}
+  .presenting main{height:calc(100vh - 86px);height:calc(100dvh - 86px);min-height:230px}
+  .sheet-window>:is(#viewport,.departing-viewport){grid-template:max-content / max-content;overflow:hidden;overflow:clip}
+  aside{min-width:0;overflow:visible;padding:12px}
+  aside input,aside select,aside textarea,#character-dialog input{font-size:16px}
+  .line input,.link-people select{min-width:0}
+  .node .card-shadow{display:none}
+  .node .card-face{transform:none!important;transition:none}
+  #readout{flex-shrink:0;max-height:24vh}
+}
+
 </style><script type="text/plain" id="font-license">Copyright 2014-2025 Adobe (http://www.adobe.com/), with Reserved Font
 Name 'Source'. Source is a trademark of Adobe in the United States
 and/or other countries.
@@ -840,6 +866,12 @@ function panMap(x,y){
   panX=x;panY=y;
   $('map').style.transform='translate('+x+'px,'+y+'px)';
 }
+function positionMapPoint(anchor,x,y,next){
+  const map=$('map');
+  if(zoom!==next){zoom=next;applyZoom()}
+  const after=anchor.matrixTransform(map.getScreenCTM());
+  panMap(panX+x-after.x,panY+y-after.y);
+}
 function zoomMapAt(event){
   const viewport=event.target.closest('#viewport');
   if(!viewport||slidingSheet||event.ctrlKey||event.metaKey)return;
@@ -850,16 +882,71 @@ function zoomMapAt(event){
     return;
   }
   const delta=Math.max(-180,Math.min(180,event.deltaY*unit));
-  const next=Math.max(.2,Math.min(3,zoom*Math.exp(-delta*.002)));
+  const next=Math.max(minimumZoom(),Math.min(3,zoom*Math.exp(-delta*.002)));
   if(next===zoom)return;
   const map=$('map'), matrix=map.getScreenCTM();
   if(!matrix)return;
   const anchor=new DOMPoint(event.clientX,event.clientY).matrixTransform(matrix.inverse());
-  zoom=next;applyZoom();
-  const after=anchor.matrixTransform(map.getScreenCTM());
-  panMap(panX+event.clientX-after.x,panY+event.clientY-after.y);
+  positionMapPoint(anchor,event.clientX,event.clientY,next);
 }
 const sheetWindow=document.querySelector('.sheet-window');
+// Pinch around the map point between the fingers. A moving midpoint pans
+// the same point even when the fingers keep a constant distance.
+let pinch = null;
+let cancelPointerPan = null;
+function canvasTouches(event) {
+  return Array.from(event.touches).filter(t => sheetWindow.contains(t.target));
+}
+function fingerFrame(fingers) {
+  const [a, b = a] = fingers;
+  return {
+    x: (a.clientX + b.clientX) / 2,
+    y: (a.clientY + b.clientY) / 2,
+    distance: Math.max(1, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY))
+  };
+}
+function startPinch(fingers) {
+  const frame = fingerFrame(fingers);
+  const matrix = $('map').getScreenCTM();
+  if (!matrix) return;
+  pinch = {
+    ids: fingers.slice(0, 2).map(t => t.identifier),
+    anchor: new DOMPoint(frame.x, frame.y).matrixTransform(matrix.inverse()),
+    distance: frame.distance,
+    zoom
+  };
+}
+sheetWindow.addEventListener('touchstart', event => {
+  const fingers = canvasTouches(event);
+  if (slidingSheet || fingers.length < 2) return;
+  event.preventDefault();
+  if (pinch && pinch.ids.length === 2) return;
+  cancelPointerPan?.();
+  cancelCardDrag?.();
+  startPinch(fingers);
+}, {passive:false});
+sheetWindow.addEventListener('touchmove', event => {
+  if (!pinch || slidingSheet) return;
+  event.preventDefault();
+  const touches = canvasTouches(event);
+  const fingers = pinch.ids.map(id => touches.find(t => t.identifier === id));
+  if (fingers.some(t => !t)) return;
+  const frame = fingerFrame(fingers);
+  const scale = fingers.length === 2 ? frame.distance / pinch.distance : 1;
+  const next = Math.max(minimumZoom(), Math.min(5, pinch.zoom * scale));
+  positionMapPoint(pinch.anchor, frame.x, frame.y, next);
+}, {passive:false});
+function finishTouch(event) {
+  if (!pinch) return;
+  if (event.cancelable) event.preventDefault();
+  const fingers = canvasTouches(event);
+  if (!fingers.length || slidingSheet) pinch = null;
+  else startPinch(fingers);
+}
+sheetWindow.addEventListener('touchend', finishTouch, {passive:false});
+sheetWindow.addEventListener('touchcancel', finishTouch, {passive:false});
+window.addEventListener('blur', () => { pinch = null; });
+
 sheetWindow.addEventListener('wheel',zoomMapAt,{passive:false});
 sheetWindow.addEventListener('pointerdown',down=>{
   const viewport=down.target.closest('#viewport');
@@ -873,10 +960,12 @@ sheetWindow.addEventListener('pointerdown',down=>{
   const timer=card?setTimeout(()=>{ready=true},300):null;
   function finish(){
     clearTimeout(timer);controller.abort();
+    if(cancelPointerPan===finish)cancelPointerPan=null;
     if(!moving)return;
     viewport.classList.remove('panning');
     if(viewport.hasPointerCapture(down.pointerId))viewport.releasePointerCapture(down.pointerId);
   }
+  cancelPointerPan=finish;
   window.addEventListener('pointermove',event=>{
     if(event.pointerId!==down.pointerId)return;
     const dx=event.clientX-down.clientX,dy=event.clientY-down.clientY;
@@ -906,7 +995,20 @@ sheetWindow.addEventListener('pointerdown',down=>{
   window.addEventListener('blur',finish,{signal:controller.signal});
 },true);
 function applyZoom(){const m=$('map');m.setAttribute('width',viewW*zoom);m.setAttribute('height',viewH*zoom)}
-function fit(){panMap(0,0);const v=$('viewport');zoom=Math.max(.23,Math.min(1.3,(v.clientWidth-12)/viewW,(v.clientHeight-12)/viewH));applyZoom()}
+function fitScale(){
+  const v=$('viewport');
+  return Math.max(.005,Math.min(1.3,(v.clientWidth-12)/viewW,(v.clientHeight-12)/viewH));
+}
+function minimumZoom(){return Math.min(.2,fitScale())}
+function fit(){panMap(0,0);zoom=fitScale();applyZoom()}
+let observedWidth=sheetWindow.clientWidth, observedHeight=sheetWindow.clientHeight;
+new ResizeObserver(()=>{
+  const w=sheetWindow.clientWidth,h=sheetWindow.clientHeight;
+  if(!w||!h||!observedWidth||!observedHeight)return;
+  const previousFit=Math.max(.005,Math.min(1.3,(observedWidth-12)/viewW,(observedHeight-12)/viewH));
+  observedWidth=w;observedHeight=h;
+  if(!pinch && panX===0 && panY===0 && Math.abs(zoom-previousFit)<.001)fit();
+}).observe(sheetWindow);
 function addCardShadow(map) {
   const defs = svg('defs', {}, map);
   const filter = svg('filter', {id:'glass-depth', x:'-35%', y:'-45%', width:'170%', height:'205%', 'color-interpolation-filters':'sRGB'}, defs);
@@ -1030,10 +1132,7 @@ function render(){
    const layer=svg('g',{class:'motion-layer'},group);
    const face=svg('g',{class:'card-face'},layer);
    svg('rect', {class:'card-shadow', x:-92, y:-h/2, width:184, height:h, rx:15, fill:'#133455', filter:'url(#glass-depth)', 'aria-hidden':'true'}, face);
-   const frost = svg('foreignObject', {x:-92, y:-h/2, width:184, height:h, 'pointer-events':'none', 'aria-hidden':'true'}, face);
-   const pane = document.createElementNS('http://www.w3.org/1999/xhtml', 'div');
-   pane.setAttribute('class', 'glass-surface');
-   frost.append(pane);
+   svg('rect', {class:'card-glass', x:-92, y:-h/2, width:184, height:h, rx:15, 'aria-hidden':'true'}, face);
    svg('rect', {class:'card-base', x:-92, y:-h/2, width:184, height:h, rx:15,
      fill:topic===root?'#274e43':(topic.style?.properties?.['svg:fill']||'#fffefa'),
      stroke:'#bdc9bb','stroke-width':1}, face);
@@ -1113,7 +1212,7 @@ async function switchSheet(id){
   }
   const animations=[];
   try{
-    sheet=next;sel=sheet.rootTopic;
+    pinch=null;sheet=next;sel=sheet.rootTopic;
     for(const tab of $('nav').querySelectorAll('[data-sheet]')){
       const active=tab.dataset.sheet===id;
       tab.classList.toggle('active',active);
@@ -1138,7 +1237,7 @@ async function switchSheet(id){
   if(last && last!==sheet.id)return switchSheet(last);
 }
 for(const s of book.sheets){const b=document.createElement('button');b.dataset.sheet=s.id;pair(b,primary(s),s.titleEn);b.classList.toggle('active',s===sheet);$('nav').insertBefore(b,$('nav').querySelector('.space'));b.setAttribute('aria-pressed',String(s===sheet));b.onclick=()=>switchSheet(b.dataset.sheet)}
-$('nameEn').oninput=e=>{sel.titleEn=e.target.value;touch();render()};$('noteEn').oninput=e=>{sel.noteEn=e.target.value;touch()};$('character-branch').onclick=toggle;$('fold').onclick=toggle;$('name').oninput=e=>{editPrimary(sel,'title',e.target.value||uiText('未命名'));touch();render()};$('note').oninput=e=>{editPrimary(sel,'note',e.target.value);touch()};$('fit').onclick=fit;$('minus').onclick=()=>{zoom=Math.max(.2,zoom/1.2);applyZoom()};$('plus').onclick=()=>{zoom=Math.min(3,zoom*1.2);applyZoom()};
+$('nameEn').oninput=e=>{sel.titleEn=e.target.value;touch();render()};$('noteEn').oninput=e=>{sel.noteEn=e.target.value;touch()};$('character-branch').onclick=toggle;$('fold').onclick=toggle;$('name').oninput=e=>{editPrimary(sel,'title',e.target.value||uiText('未命名'));touch();render()};$('note').oninput=e=>{editPrimary(sel,'note',e.target.value);touch()};$('fit').onclick=fit;$('minus').onclick=()=>{zoom=Math.max(minimumZoom(),zoom/1.2);applyZoom()};$('plus').onclick=()=>{zoom=Math.min(matchMedia('(any-pointer:coarse)').matches?5:3,zoom*1.2);applyZoom()};
 $('add').onclick=()=>{const title=$('child').value.trim();if(!title)return;const t={id:crypto.randomUUID(),class:'topic',...newTitle(title,$('childEn').value.trim())};sel.children??={};sel.children.attached??=[];sel.children.attached.push(t);sel.branch='expanded';sel=t;$('child').value='';$('childEn').value='';touch();render();panel();fit()};$('child').onkeydown=e=>{if(e.key==='Enter')$('add').click()};
 function appendRelationship(targetSheet, from, to, title, english=''){
   const link={id:crypto.randomUUID(), class:'relationship', ...newTitle(title,english),
